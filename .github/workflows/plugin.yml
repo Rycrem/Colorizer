@@ -3,7 +3,8 @@ name: Plugin
 # - Chaque push sur main et chaque pull request : on construit le plugin (vérifie que ça compile).
 # - Push sur main avec une NOUVELLE version dans build.gradle.kts : on publie aussi sur le
 #   JetBrains Marketplace, puis on crée le tag vX.Y.Z. Si la version n'a pas changé (le tag
-#   existe déjà), rien n'est publié.
+#   existe déjà), rien n'est publié. Si la version est déjà sur le Marketplace mais sans tag,
+#   le tag manquant est simplement créé.
 on:
   push:
     branches: [ main ]
@@ -67,9 +68,21 @@ jobs:
         if: steps.version.outputs.new == 'true'
         env:
           PUBLISH_TOKEN: ${{ secrets.PUBLISH_TOKEN }}
+        # Si le Marketplace a déjà cette version (publiée sans que le tag soit créé), on ne
+        # bloque pas : on passe à la création du tag. Une autre erreur est retentée une fois.
         run: |
           chmod +x gradlew
-          ./gradlew publishPlugin --console=plain
+          for attempt in 1 2; do
+            if ./gradlew publishPlugin --console=plain 2>&1 | tee publish.log; [ "${PIPESTATUS[0]}" -eq 0 ]; then
+              exit 0
+            fi
+            if grep -qiE 'already contains version|version .* already exists' publish.log; then
+              echo "Version ${{ steps.version.outputs.version }} already on the Marketplace: tagging only."
+              exit 0
+            fi
+            [ "$attempt" -eq 1 ] && { echo "Publish failed, retrying in 30 s..."; sleep 30; }
+          done
+          exit 1
 
       - name: Tag the published version
         if: steps.version.outputs.new == 'true'
